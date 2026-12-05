@@ -29,7 +29,11 @@ public class TicketV2Controller {
     @GetMapping("/tickets") @RequirePermission("ticket:read")
     public ApiResponse<?> list(@RequestParam String workspaceId, @RequestParam(required=false) TicketStatus status, @RequestParam(required=false) UUID assigneeId, @RequestParam(defaultValue="1") long page, @RequestParam(defaultValue="20") long size, HttpServletRequest request) { if (page<1 || size<1 || size>100) throw new BusinessException(ErrorCode.BAD_REQUEST); workspaces.requireAccess(grant(request),workspaceId,false); return ApiResponse.ok(service.listTickets(workspaceId,status,assigneeId,page,size)); }
     @GetMapping("/tickets/{id}") @RequirePermission("ticket:read")
-    public ApiResponse<?> detail(@PathVariable Long id, HttpServletRequest request) { access(id,request); return ApiResponse.ok(service.getTicketDetail(id)); }
+    public ApiResponse<?> detail(@PathVariable Long id, HttpServletRequest request) {
+        var ticket = service.getTicketDetail(id);
+        workspaces.requireAccess(grant(request), ticket.getWorkspaceId(), false);
+        return ApiResponse.ok(ticket);
+    }
     @PostMapping("/tickets/{id}/claim") @RequirePermission("ticket:assign") @AuditLog(action="TICKET_CLAIM",resourceType="TICKET")
     public ApiResponse<?> claim(@PathVariable Long id, HttpServletRequest request) { access(id,request); request.setAttribute("resourceId",id.toString()); return ApiResponse.ok(service.claimTicket(id,grant(request).accountId(),name(request))); }
     @PostMapping("/tickets/{id}/transition") @RequirePermission("ticket:resolve") @AuditLog(action="TICKET_TRANSITION",resourceType="TICKET")

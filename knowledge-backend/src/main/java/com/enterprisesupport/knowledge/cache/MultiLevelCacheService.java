@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class MultiLevelCacheService {
+    public static final String INVALIDATION_CHANNEL = "knowledge:cache:invalidate";
     private static final String NULL = "__NULL__";
     private static final Object EMPTY = new Object();
     private final Cache<String, Object> l1 = Caffeine.newBuilder().maximumSize(2000).expireAfterWrite(Duration.ofSeconds(15)).recordStats().build();
@@ -58,11 +59,17 @@ public class MultiLevelCacheService {
         }
     }
     private <T> T unwrap(Object value, Class<T> type) { return value == EMPTY ? null : type.cast(value); }
+    public void evictLocal(String fullKey) {
+        synchronized (lock(fullKey)) { l1.invalidate(fullKey); }
+    }
     public void evict(String namespace, String key) {
         String cacheKey = namespace + ":" + key;
         synchronized (lock(cacheKey)) {
             l1.invalidate(cacheKey);
-            try { redis.delete(cacheKey); } catch (Exception ignored) { }
+            try {
+                redis.delete(cacheKey);
+                redis.convertAndSend(INVALIDATION_CHANNEL, cacheKey);
+            } catch (Exception ignored) { /* Redis is optional. */ }
         }
     }
     public Map<String, Number> stats() {

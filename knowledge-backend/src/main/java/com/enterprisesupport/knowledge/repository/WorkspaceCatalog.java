@@ -1,13 +1,17 @@
 package com.enterprisesupport.knowledge.repository;
 
+import com.enterprisesupport.knowledge.cache.MultiLevelCacheService;
 import com.enterprisesupport.knowledge.security.AccessGrant;
 import com.enterprisesupport.knowledge.security.TokenDigest;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,9 +19,24 @@ import org.springframework.web.server.ResponseStatusException;
 @Repository
 public class WorkspaceCatalog {
     private final JdbcClient db;
+    private final MultiLevelCacheService cache;
+
+    @Autowired
+    public WorkspaceCatalog(JdbcTemplate db, MultiLevelCacheService cache) {
+        this(JdbcClient.create(db), cache);
+    }
+
+    public WorkspaceCatalog(JdbcTemplate db) {
+        this(db, null);
+    }
 
     public WorkspaceCatalog(JdbcClient db) {
+        this(db, null);
+    }
+
+    WorkspaceCatalog(JdbcClient db, MultiLevelCacheService cache) {
         this.db = db;
+        this.cache = cache;
     }
 
     public record IssuedKey(UUID id, String token, AccessGrant.Role role) {
@@ -47,20 +66,31 @@ public class WorkspaceCatalog {
         if (grant.admin()) {
             return workspace;
         }
-        boolean allowed = grant.accountId() == null
-                ? workspace.equals(grant.workspaceId()) && (!write || grant.role() == AccessGrant.Role.EDITOR)
-                : db.sql("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM knowledge_backend.workspace_members
-                            WHERE workspace_id = :workspace AND account_id = :account
-                              AND (NOT :write OR role = 'EDITOR')
-                        )
-                        """).param("workspace", workspace).param("account", grant.accountId()).param("write", write)
-                        .query(Boolean.class).single();
+        boolean allowed;
+        if (grant.accountId() == null) {
+            allowed = workspace.equals(grant.workspaceId()) && (!write || grant.role() == AccessGrant.Role.EDITOR);
+        } else {
+            String key = workspace + ":" + grant.accountId();
+            String role = cache == null ? membershipRole(workspace, grant.accountId())
+                    : cache.getOrLoad("ws-member", key, String.class, Duration.ofSeconds(60),
+                            () -> membershipRole(workspace, grant.accountId()));
+            allowed = role != null && (!write || "EDITOR".equalsIgnoreCase(role));
+        }
         if (!allowed) {
             throw AccessGrant.forbidden();
         }
         return workspace;
+    }
+
+    private String membershipRole(String workspace, UUID accountId) {
+        return db.sql("""
+                SELECT role FROM knowledge_backend.workspace_members
+                WHERE workspace_id = :workspace AND account_id = :account
+                """).param("workspace", workspace).param("account", accountId).query(String.class).optional().orElse(null);
+    }
+
+    private void evictMember(String workspaceId, UUID accountId) {
+        if (cache != null) cache.evict("ws-member", workspaceId + ":" + accountId);
     }
 
     public List<Workspace> visibleTo(AccessGrant grant) {
@@ -96,12 +126,14 @@ public class WorkspaceCatalog {
         if (updated == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Account not found");
         }
+        evictMember(workspaceId, accountId);
     }
 
     public void removeMember(String workspaceId, UUID accountId) {
         db.sql("""
                 DELETE FROM knowledge_backend.workspace_members WHERE workspace_id = :workspace AND account_id = :account
                 """).param("workspace", workspaceId).param("account", accountId).update();
+        evictMember(workspaceId, accountId);
     }
 
     public List<KeySummary> listKeys(String workspaceId) {

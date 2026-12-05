@@ -1,6 +1,7 @@
 package com.enterprisesupport.knowledge.security;
 import com.enterprisesupport.knowledge.common.*;
 import java.util.Arrays;
+import java.util.Collection;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.*;
 import org.springframework.stereotype.Component;
@@ -14,7 +15,8 @@ public class PermissionCheckAspect {
     @Around("@annotation(required)")
     public Object check(ProceedingJoinPoint call, RequirePermission required) throws Throwable {
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) || !(attrs.getRequest().getAttribute(AccessGrant.ATTRIBUTE) instanceof AccessGrant grant)) throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        var permissions = rbac.resolve(grant).permissions();
+        Object cached = attrs.getRequest().getAttribute("permissions");
+        Collection<?> permissions = cached instanceof Collection<?> col ? col : rbac.resolve(grant).permissions();
         boolean allowed = !required.value().isBlank() && permissions.contains(required.value());
         allowed |= Arrays.stream(required.anyOf()).anyMatch(permissions::contains);
         if (!allowed) throw new BusinessException(ErrorCode.FORBIDDEN);

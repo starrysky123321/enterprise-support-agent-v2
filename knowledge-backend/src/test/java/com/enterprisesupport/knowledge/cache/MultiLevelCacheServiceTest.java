@@ -28,8 +28,16 @@ class MultiLevelCacheServiceTest {
         verify(values, times(1)).get("n:k");
         cache.evict("n", "k");
         verify(redis).delete("n:k");
+        verify(redis).convertAndSend(MultiLevelCacheService.INVALIDATION_CHANNEL, "n:k");
         assertEquals("db", cache.getOrLoad("n", "k", String.class, Duration.ofMinutes(1), () -> "db"));
         assertTrue(cache.stats().get("hitCount").longValue() >= 1);
+    }
+    @Test void localEvictionReloadsWithoutDeletingRedis() {
+        when(values.get("n:local")).thenReturn("\"first\"", "\"second\"");
+        assertEquals("first", cache.getOrLoad("n", "local", String.class, Duration.ofMinutes(1), () -> "db"));
+        cache.evictLocal("n:local");
+        assertEquals("second", cache.getOrLoad("n", "local", String.class, Duration.ofMinutes(1), () -> "db"));
+        verify(redis, never()).delete(anyString());
     }
     @Test void nullSentinelAndRedisFailure() {
         when(values.get("n:null")).thenReturn("__NULL__");
