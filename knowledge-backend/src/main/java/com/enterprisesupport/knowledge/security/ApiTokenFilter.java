@@ -24,6 +24,11 @@ public final class ApiTokenFilter extends OncePerRequestFilter {
     private final byte[] authorization;
     private final WorkspaceCatalog workspaces;
     private final AccountCatalog accounts;
+    private JwtTokenService jwt;
+    private RbacPermissionService rbac;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configureJwt(JwtTokenService jwt, RbacPermissionService rbac) { this.jwt = jwt; this.rbac = rbac; }
 
     public ApiTokenFilter(KnowledgeProperties properties, WorkspaceCatalog workspaces, AccountCatalog accounts) {
         this.workspaces = workspaces;
@@ -35,10 +40,12 @@ public final class ApiTokenFilter extends OncePerRequestFilter {
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getServletPath();
         if ("POST".equals(request.getMethod()) && (path.equals("/api/knowledge/auth/register")
-                || path.equals("/api/knowledge/auth/login"))) {
+                || path.equals("/api/knowledge/auth/login") || path.equals("/api/v2/auth/login")
+                || path.equals("/api/v2/auth/refresh"))) {
             return true;
         }
-        return "GET".equals(request.getMethod()) && (path.equals("/actuator/health")
+        return "GET".equals(request.getMethod()) && (path.equals("/swagger-ui.html") || path.equals("/swagger-ui") || path.startsWith("/swagger-ui/")
+                || path.equals("/v3/api-docs") || path.startsWith("/v3/api-docs/") || path.equals("/actuator/health")
                 || path.equals("/actuator/health/liveness") || path.equals("/actuator/health/readiness"));
     }
 
@@ -49,8 +56,13 @@ public final class ApiTokenFilter extends OncePerRequestFilter {
         String header = request.getHeader(HttpHeaders.AUTHORIZATION);
         AccessGrant grant;
         try {
-            grant = authenticate(header, request.getCookies());
-        } catch (DataAccessException error) {
+            if (header != null && header.startsWith(PREFIX) && header.substring(PREFIX.length()).split("\\.", -1).length == 3
+                    && !MessageDigest.isEqual(authorization, header.getBytes(StandardCharsets.UTF_8))) {
+                grant = authenticateJwt(header.substring(PREFIX.length()), request);
+            } else {
+                grant = authenticate(header, request.getCookies());
+            }
+        } catch (DataAccessException | org.springframework.web.server.ResponseStatusException error) {
             response.setHeader(HttpHeaders.RETRY_AFTER, "1");
             response.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return;
@@ -66,6 +78,22 @@ public final class ApiTokenFilter extends OncePerRequestFilter {
         }
         request.setAttribute(AccessGrant.ATTRIBUTE, grant);
         chain.doFilter(request, response);
+    }
+
+    private AccessGrant authenticateJwt(String token, HttpServletRequest request) {
+        if (jwt == null || rbac == null) return null;
+        JwtTokenService.JwtClaims claims;
+        try { claims = jwt.parse(token); } catch (RuntimeException invalid) { return null; }
+        if (!"access".equals(claims.type()) || jwt.isBlacklisted(claims.jti())) return null;
+        var effective = rbac.forAccount(claims.accountId());
+        var grant = new AccessGrant(null, effective.roles().contains("ADMIN") ? AccessGrant.Role.ADMIN : AccessGrant.Role.MEMBER, claims.accountId(), null);
+        request.setAttribute("accountId", claims.accountId());
+        request.setAttribute("username", claims.username());
+        request.setAttribute("operatorName", claims.username());
+        request.setAttribute("roles", effective.roles());
+        request.setAttribute("permissions", effective.permissions());
+        request.setAttribute("jwtClaims", claims);
+        return grant;
     }
 
     private AccessGrant authenticate(String header, Cookie[] cookies) {

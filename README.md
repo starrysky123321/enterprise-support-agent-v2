@@ -6,7 +6,33 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883.svg)](https://vuejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-面向企业技术支持团队的**双平面分布式知识库与故障诊断平台**。工程师可在权限与元数据范围内联合检索产品手册、运维 SOP、版本说明和历史工单，获得带页码/分块引用的 **SSE 逐字流式诊断**，并在证据不足时触发结构化拒答。
+**主系统：传统 Java 企业技术支持与知识平台**（`knowledge-backend/`），使用 Spring Boot 3.5、Java 17、MyBatis-Plus、Flyway、PostgreSQL、Redis、Kafka、Caffeine、JWT/RBAC、AOP 和 OpenAPI。`src/` 与 `eval/` 提供可插拔的外部 Python RAG 与评测服务。工程师可在权限与元数据范围内联合检索产品手册、运维 SOP、版本说明和历史工单，获得带页码/分块引用的 **SSE 逐字流式诊断**，并在证据不足时触发结构化拒答。
+
+---
+
+## 系统架构与 API
+
+```mermaid
+flowchart LR
+  C[Client / Vue Frontend] --> N[Nginx]
+  N --> J["Java Spring Boot Platform<br/>JWT / RBAC · AOP Audit / Idempotent<br/>Ticket State Machine · Caffeine / Redis Cache<br/>MyBatis-Plus / Flyway · Outbox / Kafka"]
+  J -->|"Resilient RagGateway HTTP"| P["Pluggable External Python RAG Service"]
+  J -->|"Outbox / Kafka indexing events → Java worker → HTTP"| P
+```
+
+工单建议通过 `RagGateway` SPI 接入：`ResilientExternalRagGateway` 提供 CLOSED / OPEN / HALF_OPEN 熔断、指数退避重试和 `DEGRADED` 降级；定时任务补偿降级工单。文档索引通过 Outbox/Kafka 异步派发，由 Java worker 调用 Python 内部索引接口。既有知识检索与流式问答链路仍使用 Java 知识 API 和 Python 内部接口，详见 [架构说明](docs/architecture.md)。
+
+**Java v2 API**（方法与路径）：
+
+- `POST /api/v2/auth/login`, `POST /api/v2/auth/refresh`, `POST /api/v2/auth/logout`, `GET /api/v2/auth/me`
+- `POST /api/v2/rbac/accounts/{accountId}/roles`
+- `POST /api/v2/tickets`, `GET /api/v2/tickets`, `GET /api/v2/tickets/{id}`
+- `POST /api/v2/tickets/{id}/claim`, `/transition`, `/comments`, `/adopt-rag`（后三项均以 `/api/v2/tickets/{id}` 为前缀）
+- `GET /api/v2/rag/status`; OpenAPI UI: `/swagger-ui.html`
+
+`knowledge-backend/` 与 `knowledge-compose.yml` 是权威 Java 平台入口；Nginx 代理 v2 API 和 Swagger。`main.py` 与 `docker-compose.yml` 是旧版独立 Python 模式。
+
+既有 Java `/api/knowledge/**` 账号、工作区、文档、搜索和问答 API 保留。Python 的 `src/api/v1/` 是路由代码目录；独立 `main.py` 实际挂载无 `/api/v1` 前缀的 `/agent/ask`、`/rag/retrieve`、`/ingestion/*`、`/documents/*`、`/evaluations/*` 等路由。工单网关统一调用 Python 索引服务的 `/internal/ask`，携带工作区已发布文档的 `indexIds`。
 
 ---
 
@@ -32,7 +58,7 @@
 
 | 维度 | 测试场景 | 关键结果 |
 | --- | --- | --- |
-| **混合检索 & 拒答** | 357 题合成评测 + 48 题验证集 | Hybrid Recall@5 **89.0%**（较 BM25 **+9.25 pp**）；本地抽取正确拒答 **20.3% → 100%（69/69）**，误拒 **11.4% → 5.7%**；验证集 **30/30** 正确拒答、**0/18** 误拒，**0 次越权** |
+| **混合检索 & 拒答** | 281 题检索评测 + 357 题拒答评测 + 48 题验证集 | Hybrid Recall@5 **89.0%**（较 BM25 **+9.25 pp**）；本地抽取正确拒答 **20.3% → 100%（69/69）**，误拒 **11.4% → 5.7%**；验证集 **30/30** 正确拒答、**0/18** 误拒，**0 次越权** |
 | **高并发压测** | 48 并发混合负载（Kafka + Redis） | 吞吐 **590.6 req/s**（17,762 次全成功，搜索 P95 **262 ms**）；开启版本感知缓存后搜索 P95 **37.19 ms → 19.18 ms** |
 | **真实模型压测** | 512 篇文档 · RTX 5060 Laptop（Qwen2.5-1.5B）+ BGE-small | 48 并发吞吐 **81.5 req/s**，**2,126 次搜索 100% 成功**，超容问答由 `Semaphore` 返回 `503` 保护下游不雪崩 |
 | **高可用停机演练** | PG（Patroni+etcd+HAProxy）· 3 节点 Kafka · Redis Sentinel | PG 主库强停 **30.3s** 恢复搜索 / **30.8s** 完成发布；Kafka 停 1 Broker **13.5s**；Redis 切主搜索全程成功、问答 **4.1s** 恢复 |
@@ -87,7 +113,7 @@ docker compose -f knowledge-compose.yml -f knowledge-ha-compose.yml \
 
 ```text
 enterprise-support-agent-v2/
-├── knowledge-backend/          # Spring Boot 3 控制面（Flyway V1-V8 / JUnit 5）
+├── knowledge-backend/          # Spring Boot 3 主系统（Flyway / JUnit 5）
 │   ├── src/main/java/com/enterprisesupport/knowledge/
 │   │   ├── controller/         # REST API 与 SSE 流式控制器
 │   │   ├── service/            # Outbox/Kafka、Redis Lua、PDF 外置存储、并发护栏

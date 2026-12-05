@@ -78,6 +78,10 @@ knowledge:
   api-token: ${KNOWLEDGE_API_TOKEN}
   index-token: ${KNOWLEDGE_INDEX_TOKEN}
   index-url: ${KNOWLEDGE_INDEX_URL:http://127.0.0.1:8011}
+  rag:
+    base-url: ${KNOWLEDGE_RAG_BASE_URL:}
+    token: ${KNOWLEDGE_RAG_TOKEN:}
+    ask-path: ${KNOWLEDGE_RAG_ASK_PATH:/internal/ask}
   worker-concurrency: ${KNOWLEDGE_WORKER_CONCURRENCY:4}
   max-attempts: ${KNOWLEDGE_MAX_ATTEMPTS:1}
   kafka-enabled: ${KNOWLEDGE_KAFKA_ENABLED:false}
@@ -102,3 +106,10 @@ knowledge:
     ask:
       per-minute: ${KNOWLEDGE_ASK_RATE_PER_MINUTE:7200}
       burst: ${KNOWLEDGE_ASK_BURST:120}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto

@@ -47,6 +47,17 @@ public final class AccountPasswords {
         });
     }
 
+    public AccountCatalog.Credentials verify(String email, String password) {
+        String normalized = email.toLowerCase(Locale.ROOT);
+        rateLimit.acquire(TokenDigest.sha256(normalized), WorkspaceRateLimit.Operation.LOGIN);
+        return withHashSlot(() -> {
+            var account = accounts.credentials(normalized).orElse(null);
+            String digest = account == null ? dummyHash : account.passwordHash();
+            if (!matches(password, digest) || account == null || !account.active()) throw AccountCatalog.invalidCredentials();
+            return account;
+        });
+    }
+
     public void changePassword(UUID accountId, String currentPassword, String newPassword) {
         rateLimit.acquire(accountId.toString(), WorkspaceRateLimit.Operation.LOGIN);
         withHashSlot(() -> {

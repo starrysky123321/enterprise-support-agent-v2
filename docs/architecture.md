@@ -1,21 +1,28 @@
 # Architecture
 
-## 新版 Java 知识库
+## 主系统与可插拔 RAG
+
+主系统 `knowledge-backend/` 是 Java 17 / Spring Boot 3.5 企业技术支持与知识平台，包含 JWT/RBAC、AOP 审计与幂等、工单状态机、Caffeine/Redis 多级缓存、MyBatis-Plus、Flyway、PostgreSQL 和 Outbox/Kafka。OpenAPI UI 位于 `/swagger-ui.html`。Python `src/` 和 `eval/` 提供 RAG 与评测能力。
 
 ```mermaid
 flowchart LR
-  U["用户或自动化客户端"] --> N["Nginx"]
-  N --> J["Java API"]
-  J --> A["PostgreSQL 账号、会话、工作区和版本"]
-  J -->|"授权版本 ID + 查询"| R["内部 Python RAG"]
-  R --> S["PostgreSQL 向量与全文索引"]
-  A -->|"Outbox Relay"| K["Kafka"]
-  K --> W["Java Worker"]
-  W -->|"版本 ID + 文档内容"| R
-  W -->|"切换已发布版本"| A
+  C[Client / Vue Frontend] --> N[Nginx]
+  N --> J["Java Spring Boot Platform<br/>JWT / RBAC · AOP Audit / Idempotent<br/>Ticket State Machine · Caffeine / Redis Cache<br/>MyBatis-Plus / Flyway · Outbox / Kafka"]
+  J -->|"Resilient RagGateway HTTP"| P["Pluggable External Python RAG Service"]
+  J -->|"Outbox / Kafka indexing events → Java worker → HTTP"| P
+  J --> D[(PostgreSQL)]
+  P --> I[(PostgreSQL search index)]
 ```
 
-Java 验证用户会话或自动化 Key，按工作区成员角色决定读写权限。Python 通过内部服务令牌接收索引输入和查询范围，运行文档解析、分块、检索和生成。共享 PostgreSQL 中，Java 拥有业务目录，Python 使用独立账号访问索引 schema。
+工单 RAG 建议通过 `RagGateway` SPI 调用 `ResilientExternalRagGateway`。它对连接错误和 5xx 最多重试两次（100ms、200ms 退避），并以 CLOSED、OPEN、HALF_OPEN 三态熔断；失败或熔断时返回 `DEGRADED`，定时任务在熔断解除后补偿降级工单。文档索引通过事务 Outbox 和 Kafka 交给 Java worker，再由 worker 调用 Python 内部 HTTP 接口；Kafka 事件并非直接发给 Python。既有文档搜索及流式问答仍有独立的内部 HTTP 链路，并非全部经由工单 `RagGateway`。
+
+`knowledge-backend/` 与 `knowledge-compose.yml` 是权威 Java 平台入口；Nginx 代理 v2 API 和 Swagger。`main.py` 与 `docker-compose.yml` 是旧版独立 Python 模式。
+
+网关统一使用已发布文档 `indexIds` 和查询调用 `/internal/ask`；可通过 `knowledge.rag.base-url`、`knowledge.rag.token` 和 `knowledge.rag.ask-path` 配置兼容服务。仓库独立 Python `main.py` 提供另一组路由。Java 既有 `/api/knowledge/**` 及 Python 现有路由均保留。
+
+Java v2 路由：`POST /api/v2/auth/login`、`/api/v2/auth/refresh`、`/api/v2/auth/logout`；`GET /api/v2/auth/me`；`POST /api/v2/rbac/accounts/{accountId}/roles`；`POST` 和 `GET /api/v2/tickets`；`GET /api/v2/tickets/{id}`；`POST /api/v2/tickets/{id}/claim`、`/api/v2/tickets/{id}/transition`、`/api/v2/tickets/{id}/comments`、`/api/v2/tickets/{id}/adopt-rag`；`GET /api/v2/rag/status`。
+
+历史基准包括 281 个可回答问题的 Recall@5 89.0%、357 题评测的正确拒答 20.3% → 100%、48 题验证集误拒 0%；48 并发混合负载吞吐 590.6 req/s，版本感知缓存搜索 P95 37.19ms → 19.18ms。评测范围及限制见 [评测说明](evaluation.md)。启动与测试命令见 [README](../README.md#quick-start)。
 
 ## 旧版 Agent 请求链路
 
