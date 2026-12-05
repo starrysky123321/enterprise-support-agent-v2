@@ -3,6 +3,7 @@ package com.enterprisesupport.knowledge.service;
 import com.enterprisesupport.knowledge.config.KnowledgeProperties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -15,8 +16,13 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -98,5 +104,58 @@ class SearchResultCacheTest {
             return mapper.createObjectNode().set("chunks", mapper.createArrayNode());
         });
         assertEquals(3, backendCalls.get());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void coalescesConcurrentMissesForSameHotKeyAndAppliesTtlJitter() throws Exception {
+        Map<String, String> backing = new ConcurrentHashMap<>();
+        var recordedTtl = new AtomicLong(-1L);
+        var redis = mock(StringRedisTemplate.class);
+        var values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenAnswer(inv -> backing.get(inv.getArgument(0)));
+        when(redis.execute(any(RedisScript.class), anyList(), any(), any(), any())).thenAnswer(inv -> {
+            List<String> keys = inv.getArgument(1);
+            String payload = inv.getArgument(2);
+            recordedTtl.set(Long.parseLong(inv.getArgument(3)));
+            backing.put(keys.get(0), payload);
+            return 1L;
+        });
+
+        var mapper = new ObjectMapper();
+        var metrics = new SimpleMeterRegistry();
+        var cache = new SearchResultCache(redis, mapper, metrics, properties());
+        var backendCalls = new AtomicInteger();
+        var doc1 = UUID.randomUUID();
+        var startGate = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(16);
+        try {
+            List<Future<Object>> futures = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                futures.add(pool.submit(() -> {
+                    startGate.await();
+                    return cache.search("ops", doc1, "hot-query", () -> {
+                        backendCalls.incrementAndGet();
+                        try {
+                            Thread.sleep(60);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return mapper.createObjectNode().set("chunks", mapper.createArrayNode());
+                    });
+                }));
+            }
+            startGate.countDown();
+            for (var future : futures) {
+                assertEquals("{\"chunks\":[]}", future.get().toString());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, backendCalls.get());
+        assertTrue(recordedTtl.get() >= 30_000L && recordedTtl.get() <= 34_500L,
+                "Expected jittered TTL in [30000, 34500], got " + recordedTtl.get());
     }
 }

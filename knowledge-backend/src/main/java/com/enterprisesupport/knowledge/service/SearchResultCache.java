@@ -11,6 +11,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.ClassPathResource;
@@ -32,9 +36,10 @@ public final class SearchResultCache {
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
     private final KnowledgeProperties.SearchCache config;
-    private final String ttlMillis;
+    private final long baseTtlMillis;
     private final String maxEntries;
     private final DefaultRedisScript<Long> store;
+    private final ConcurrentHashMap<String, CompletableFuture<JsonNode>> inFlight = new ConcurrentHashMap<>();
     private volatile long probeAfter = Long.MIN_VALUE;
 
     public SearchResultCache(StringRedisTemplate redis, ObjectMapper mapper, MeterRegistry metrics,
@@ -43,7 +48,7 @@ public final class SearchResultCache {
         this.mapper = mapper;
         this.metrics = metrics;
         this.config = properties.searchCache();
-        this.ttlMillis = Long.toString(Duration.ofSeconds(config.ttlSeconds()).toMillis());
+        this.baseTtlMillis = Duration.ofSeconds(config.ttlSeconds()).toMillis();
         this.maxEntries = Integer.toString(config.maxEntries());
         this.store = new DefaultRedisScript<>();
         store.setLocation(new ClassPathResource("redis/store_search_result.lua"));
@@ -88,11 +93,49 @@ public final class SearchResultCache {
             count("hit");
             return cached;
         }
-        JsonNode result = retrieve.get();
-        if (System.nanoTime() >= probeAfter && result.path("chunks").isArray()) {
-            write(key, result);
+        return loadWithSingleFlight(key, retrieve);
+    }
+
+    /**
+     * Coalesce concurrent cache misses for the same hot key (SingleFlight + double-check)
+     * to prevent cache breakdown against the retrieval backend.
+     */
+    private JsonNode loadWithSingleFlight(String key, Supplier<JsonNode> retrieve) {
+        CompletableFuture<JsonNode> mine = new CompletableFuture<>();
+        CompletableFuture<JsonNode> existing = inFlight.putIfAbsent(key, mine);
+        if (existing != null) {
+            count("coalesced");
+            try {
+                return existing.join();
+            } catch (CompletionException error) {
+                if (error.getCause() instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw error;
+            }
         }
-        return result;
+        try {
+            // Double-check Redis in case a previous leader finished just before putIfAbsent.
+            if (System.nanoTime() >= probeAfter) {
+                JsonNode cached = read(key);
+                if (cached != null) {
+                    count("hit");
+                    mine.complete(cached);
+                    return cached;
+                }
+            }
+            JsonNode result = retrieve.get();
+            if (System.nanoTime() >= probeAfter && result.path("chunks").isArray()) {
+                write(key, result);
+            }
+            mine.complete(result);
+            return result;
+        } catch (Throwable error) {
+            mine.completeExceptionally(error);
+            throw error;
+        } finally {
+            inFlight.remove(key, mine);
+        }
     }
 
     private String singleDocumentKey(String workspace, UUID publishedId, String query, String filterFingerprint) {
@@ -132,10 +175,16 @@ public final class SearchResultCache {
             return;
         }
         try {
-            redis.execute(store, List.of(key, EXPIRATIONS), json, ttlMillis, maxEntries);
+            redis.execute(store, List.of(key, EXPIRATIONS), json, Long.toString(jitteredTtlMillis()), maxEntries);
         } catch (DataAccessException error) {
             unavailable();
         }
+    }
+
+    /** Add 0-15% random TTL jitter to prevent synchronized cache avalanche. */
+    private long jitteredTtlMillis() {
+        long maxJitter = Math.max(1L, Math.round(baseTtlMillis * 0.15));
+        return baseTtlMillis + ThreadLocalRandom.current().nextLong(0L, maxJitter + 1L);
     }
 
     private void unavailable() {
