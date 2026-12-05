@@ -3,6 +3,7 @@ package com.enterprisesupport.knowledge.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
+import com.baomidou.mybatisplus.autoconfigure.ConfigurationCustomizer;
 import com.enterprisesupport.knowledge.cache.MultiLevelCacheService;
 import com.enterprisesupport.knowledge.lock.RedisDistributedLock;
 import com.enterprisesupport.knowledge.rag.*;
@@ -44,6 +45,9 @@ class KnowledgeBeanWiringTest {
                 ThreadPoolConfig.class, MyBatisPlusConfig.class, ApiTokenFilter.class)
             .run(context -> {
                 assertThat(context).hasNotFailed();
+                context.getBean(ConfigurationCustomizer.class).customize(configuration);
+                assertThat(configuration.getTypeHandlerRegistry().getTypeHandler(java.util.UUID.class))
+                    .isInstanceOf(UuidTypeHandler.class);
                 for (Class<?> type : new Class<?>[] { RagCircuitBreaker.class, ResilientExternalRagGateway.class,
                         MultiLevelCacheService.class, JwtTokenService.class, RedisDistributedLock.class,
                         ThreadPoolConfig.class, MyBatisPlusConfig.class, ApiTokenFilter.class }) {
