@@ -12,8 +12,6 @@ x-java-service: &java-service
       condition: service_healthy
     pg-init:
       condition: service_completed_successfully
-    index:
-      condition: service_healthy
   healthcheck:
     test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8081; printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3; read -r status <&3; [[ $$status == 'HTTP/1.1 200 '* ]]"]
     interval: 5s
@@ -100,9 +98,10 @@ services:
       - ./knowledge-backend/init-postgres.sh:/etc/init-postgres.sh:ro
 
   index:
+    profiles: ["with-rag"]
     build:
-      context: .
-      dockerfile: knowledge-backend/index.Dockerfile
+      context: ${RAG_SERVICE_DIR:-../enterprise-rag-service}
+      dockerfile: index.Dockerfile
     restart: unless-stopped
     stop_grace_period: 75s
     extra_hosts:

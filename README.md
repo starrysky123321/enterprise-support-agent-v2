@@ -2,11 +2,11 @@
 
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.org/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![MyBatis-Plus](https://img.shields.io/badge/MyBatis--Plus-3.5-blue.svg)](https://baomidou.com/)
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883.svg)](https://vuejs.org/)
-[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-基于 **Spring Boot 3.5 + MyBatis-Plus** 构建的多租户技术支持工单与知识库后端平台（`knowledge-backend/`），提供工单状态机、JWT/RBAC 鉴权、多级缓存、Outbox/Kafka 异步文档索引，并通过可插拔熔断网关（`RagGateway`）外接独立的 Python RAG 检索服务（`src/`）。
+基于 **Spring Boot 3.5 + MyBatis-Plus** 构建的多租户技术支持工单与知识库后端平台（`knowledge-backend/`），提供工单状态机、JWT/RBAC 鉴权、多级缓存、Outbox/Kafka 异步文档索引，并通过可插拔熔断网关（`RagGateway`）外接独立的 Python RAG 检索服务（[enterprise-rag-service](https://github.com/starrysky123321/enterprise-rag-service)）。
 
 ## 系统架构
 
@@ -14,7 +14,7 @@
 flowchart LR
   C["Vue 3 前端 / Client"] --> N["Nginx"]
   N --> J["Java Spring Boot 3 平台<br/>JWT/RBAC · AOP 审计/幂等 · 工单状态机<br/>Caffeine+Redis 多级缓存 · Outbox/Kafka"]
-  J -->|"RagGateway 三态熔断 + 退避重试 + 降级补偿"| P["外接 Python RAG 检索服务"]
+  J -->|"RagGateway 三态熔断 + 退避重试 + 降级补偿"| P["独立外接 RAG 检索服务<br/>enterprise-rag-service"]
   J -->|"Outbox → Kafka → Java Worker → HTTP"| P
 ```
 
@@ -23,13 +23,13 @@ flowchart LR
 - **工单状态机、鉴权与并发防护**：MyBatis-Plus + Flyway 管理工单全生命周期与 SLA；JWT 双 Token 轮换 + RBAC 鉴权、AOP + 自定义线程池异步审计；Redis Lua `@Idempotent` 防重、分布式锁抢单与 `@Version` 乐观锁防超抢/脏写。
 - **多级缓存与高并发读治理**：Caffeine L1 + Redis L2 多级缓存，配合 SingleFlight 防击穿、空值防穿透、目录版本号键与 **Redis Pub/Sub 跨副本 L1 失效**；Redis Lua 令牌桶按工作区跨副本限流。
 - **异步索引与数据一致性**：64KB 流式分块外置存储防 OOM；Transactional Outbox + Kafka 异步建索引；固定加锁顺序防死锁，墓碑表 + 事务级锁拦截文档删除后的迟到写入。
-- **下游服务容错与混合检索接入**：`ResilientExternalRagGateway` 提供 CLOSED/OPEN/HALF_OPEN 三态熔断、退避重试与定时降级补偿；权限与版本过滤下推至 BM25 + Dense（pgvector HNSW）RRF 混合检索，支持证据校验与结构化拒答。
+- **下游服务容错与可插拔检索接入**：`ResilientExternalRagGateway` 提供 CLOSED/OPEN/HALF_OPEN 三态熔断、退避重试与定时降级补偿，不强耦合下游 AI 服务；独立检索与评测服务见 [enterprise-rag-service](https://github.com/starrysky123321/enterprise-rag-service)。
 
 ## 实测指标
 
 | 维度 | 场景 | 结果 |
 | --- | --- | --- |
-| **Java 阶梯压测** | 双副本 50→200 并发（[压测脚本](eval/run_v2_platform_load.py)） | **90,000+ 请求 0.0% 错误率**；50 并发幂等建单与抢单 **1 胜 49 拒、0 脏写**；热点读 **1,059 req/s**，混合读写 **901 req/s** |
+| **Java 阶梯压测** | 双副本 50→200 并发 | **90,000+ 请求 0.0% 错误率**；50 并发幂等建单与抢单 **1 胜 49 拒、0 脏写**；热点读 **1,059 req/s**，混合读写 **901 req/s** |
 | **缓存与检索延迟** | 开启目录版本号缓存对比 | 搜索 P95 **37.19 ms → 19.18 ms** |
 | **混合检索 & 拒答** | 281 题检索 + 357 题拒答 + 48 题验证集 | Hybrid Recall@5 **89.0%**（+9.25 pp）；正确拒答 **20.3% → 100%**，验证集误拒 **0%** |
 | **高可用演练** | Patroni PG · 3 节点 Kafka · Redis Sentinel | PG 切主 **30.3s** 恢复、Kafka 停 1 Broker **13.5s**、Redis 切主搜索全程成功 |
@@ -47,8 +47,12 @@ export KNOWLEDGE_API_TOKEN="$(openssl rand -hex 32)"
 export KNOWLEDGE_INDEX_TOKEN="$(openssl rand -hex 32)"
 export KNOWLEDGE_SEARCH_DATABASE_PASSWORD="$(openssl rand -hex 32)"
 
+# 仅启动 Java 主平台（内置 RagGateway 熔断降级）
 docker compose -f knowledge-compose.yml up -d --build --wait
 curl -fsS http://127.0.0.1:8081/health/ready
+
+# 如需联调独立 Python RAG 服务（将副仓 clone 到同级目录）
+# docker compose -f knowledge-compose.yml --profile with-rag up -d --build --wait
 ```
 
 - **Web 工作台**：`http://127.0.0.1:8081/`
@@ -61,10 +65,8 @@ curl -fsS http://127.0.0.1:8081/health/ready
 enterprise-support-agent-v2/
 ├── knowledge-backend/       # Spring Boot 3 主系统（MyBatis-Plus / Flyway / JUnit 5）
 ├── knowledge-frontend/      # Vue 3 + Element Plus 前端工作台
-├── src/                     # 外接 Python RAG 检索与索引服务（内网调用）
-├── eval/                    # 并发压测与检索拒答评测脚本
-├── tests/                   # 集成、集群与高可用演练测试
-├── knowledge-compose.yml    # 标准多副本编排
+├── docs/                    # 架构说明、压测与评测文档
+├── knowledge-compose.yml    # 标准多副本编排（支持 --profile with-rag 接入副仓）
 └── knowledge-ha-compose.yml # Patroni + Kafka KRaft + Redis Sentinel 高可用编排
 ```
 
@@ -72,8 +74,8 @@ enterprise-support-agent-v2/
 
 ```bash
 mvn -f knowledge-backend/pom.xml test
-uv run pytest -q
 ```
 
+- 独立 RAG 检索与评测服务：[enterprise-rag-service](https://github.com/starrysky123321/enterprise-rag-service)
 - 详细文档：[系统架构说明](docs/architecture.md) · [评测与复现](docs/evaluation.md) · [故障排查](docs/troubleshooting.md) · [安全策略](SECURITY.md)
 - 开源协议：[MIT License](LICENSE)（上游与第三方声明见 [NOTICE](NOTICE)）
