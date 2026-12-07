@@ -1,4 +1,4 @@
-# 企业级多租户工单与知识库后端平台
+# 技术支持工单与知识库系统
 
 [![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.org/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg)](https://spring.io/projects/spring-boot)
@@ -6,7 +6,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883.svg)](https://vuejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-基于 **Spring Boot 3.5 + MyBatis-Plus** 构建的多租户技术支持工单与知识库后端平台（`knowledge-backend/`），提供工单状态机、JWT/RBAC 鉴权、多级缓存、Outbox/Kafka 异步文档索引，并通过可插拔熔断网关（`RagGateway`）外接独立的 Python RAG 检索服务（[enterprise-rag-service](https://github.com/starrysky123321/enterprise-rag-service)）。
+面向技术支持团队的工单与知识库系统（`knowledge-backend/`），基于 **Spring Boot 3.5 + MyBatis-Plus** 实现工作区权限隔离、工单状态机、并发抢单、多级缓存与 Kafka 异步文档索引，并通过可插拔熔断网关（`RagGateway`）外接独立的 Python RAG 检索服务（[enterprise-rag-service](https://github.com/starrysky123321/enterprise-rag-service)）。
 
 ## 系统架构
 
