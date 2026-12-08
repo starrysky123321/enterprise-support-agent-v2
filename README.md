@@ -63,7 +63,11 @@ curl -fsS http://127.0.0.1:8081/health/ready
 
 ```text
 enterprise-support-agent-v2/
-├── knowledge-backend/       # Spring Boot 3 主系统（MyBatis-Plus / Flyway / JUnit 5）
+├── knowledge-backend/       # Spring Boot 3 主系统（Clean Architecture 整洁架构）
+│   └── src/main/java/com/enterprisesupport/knowledge/
+│       ├── domain/          # 核心业务域（ticket / knowledge / iam，各自 model·port·service·api）
+│       ├── rag/             # 外接 RAG 依赖倒置边界（port 接口 + adapter 熔断重试实现）
+│       └── infrastructure/  # 横切基础设施（cache / lock / audit / idempotency / config / web）
 ├── knowledge-frontend/      # Vue 3 + Element Plus 前端工作台
 ├── docs/                    # 架构说明、压测与评测文档
 ├── knowledge-compose.yml    # 标准多副本编排（支持 --profile with-rag 接入副仓）

@@ -108,7 +108,7 @@ knowledge:
       burst: ${KNOWLEDGE_ASK_BURST:120}
 
 mybatis-plus:
-  type-handlers-package: com.enterprisesupport.knowledge.config
+  type-handlers-package: com.enterprisesupport.knowledge.infrastructure.config
   configuration:
     map-underscore-to-camel-case: true
   global-config:
